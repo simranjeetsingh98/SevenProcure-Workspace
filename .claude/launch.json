@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "seven-procure",
+      "runtimeExecutable": "cmd.exe",
+      "runtimeArgs": ["/c", "C:\\Users\\Simranjeet Singh\\OneDrive\\Desktop\\Reports\\p2p\\apps\\seven-procure\\dev.cmd"],
+      "port": 3100
+    }
+  ]
+}

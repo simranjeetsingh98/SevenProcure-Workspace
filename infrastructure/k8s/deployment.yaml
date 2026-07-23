@@ -1,0 +1,226 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: procureiq
+  labels:
+    app: procureiq
+---
+# ─── ConfigMap ──────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: procureiq-config
+  namespace: procureiq
+data:
+  NODE_ENV: "production"
+  PORT: "4000"
+  REDIS_PORT: "6379"
+  JWT_EXPIRES_IN: "8h"
+  JWT_REFRESH_EXPIRES_IN: "7d"
+---
+# ─── API Deployment ─────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: procureiq-api
+  namespace: procureiq
+  labels:
+    app: procureiq-api
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: procureiq-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: procureiq-api
+    spec:
+      containers:
+        - name: api
+          image: procureiq/api:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 4000
+          envFrom:
+            - configMapRef:
+                name: procureiq-config
+            - secretRef:
+                name: procureiq-secrets
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 4000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 4000
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 5
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: procureiq-api
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: procureiq-api-svc
+  namespace: procureiq
+spec:
+  selector:
+    app: procureiq-api
+  ports:
+    - port: 4000
+      targetPort: 4000
+      protocol: TCP
+---
+# ─── Web Deployment ─────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: procureiq-web
+  namespace: procureiq
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: procureiq-web
+  template:
+    metadata:
+      labels:
+        app: procureiq-web
+    spec:
+      containers:
+        - name: web
+          image: procureiq/web:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 3000
+          env:
+            - name: NEXT_PUBLIC_API_URL
+              value: "https://api.procureiq.com/api/v1"
+            - name: NEXT_PUBLIC_WS_URL
+              value: "https://api.procureiq.com"
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: procureiq-web-svc
+  namespace: procureiq
+spec:
+  selector:
+    app: procureiq-web
+  ports:
+    - port: 3000
+      targetPort: 3000
+---
+# ─── HPA ────────────────────────────────────────────────────
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: procureiq-api-hpa
+  namespace: procureiq
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: procureiq-api
+  minReplicas: 3
+  maxReplicas: 20
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
+---
+# ─── Ingress ────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: procureiq-ingress
+  namespace: procureiq
+  annotations:
+    kubernetes.io/ingress.class: "nginx"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+spec:
+  tls:
+    - hosts:
+        - app.procureiq.com
+        - api.procureiq.com
+      secretName: procureiq-tls
+  rules:
+    - host: app.procureiq.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: procureiq-web-svc
+                port:
+                  number: 3000
+    - host: api.procureiq.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: procureiq-api-svc
+                port:
+                  number: 4000
+---
+# ─── PodDisruptionBudget ────────────────────────────────────
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: procureiq-api-pdb
+  namespace: procureiq
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: procureiq-api

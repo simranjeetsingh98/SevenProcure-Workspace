@@ -1,0 +1,16 @@
+node_modules
+.next
+dist
+build
+.env
+.env.local
+.env*.local
+*.log
+.turbo
+coverage
+.DS_Store
+Thumbs.db
+*.pem
+.vercel
+uploads
+.claude/settings.local.json

@@ -1,0 +1,1471 @@
+// ProcureIQ - Enterprise Procurement Platform
+// Prisma Schema v1.0 — Multi-tenant SaaS Architecture
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["fullTextSearch", "postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [pgcrypto, pg_trgm, uuid_ossp]
+}
+
+// ─────────────────────────────────────────────────
+// MULTI-TENANCY
+// ─────────────────────────────────────────────────
+
+model Tenant {
+  id             String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  slug           String        @unique
+  name           String
+  domain         String?       @unique
+  logoUrl        String?
+  primaryColor   String?       @default("#1E40AF")
+  plan           TenantPlan    @default(ENTERPRISE)
+  status         TenantStatus  @default(ACTIVE)
+  settings       Json          @default("{}")
+  timezone       String        @default("UTC")
+  currency       String        @default("INR")
+  fiscalYearStart Int          @default(4)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  users             User[]
+  suppliers         Supplier[]
+  rfis              RFI[]
+  rfqs              RFQ[]
+  auctions          Auction[]
+  contracts         Contract[]
+  purchaseRequests  PurchaseRequest[]
+  purchaseOrders    PurchaseOrder[]
+  approvalMatrices  ApprovalMatrix[]
+  categories        Category[]
+  plants            Plant[]
+  departments       Department[]
+  costCenters       CostCenter[]
+  notifications     Notification[]
+  auditLogs         AuditLog[]
+  savingsRecords    SavingsRecord[]
+  subscriptions     Subscription[]
+  apiKeys           ApiKey[]
+
+  @@map("tenants")
+}
+
+model Subscription {
+  id        String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String             @db.Uuid
+  plan      TenantPlan
+  startDate DateTime
+  endDate   DateTime?
+  seats     Int                @default(50)
+  status    SubscriptionStatus @default(ACTIVE)
+  metadata  Json               @default("{}")
+  createdAt DateTime           @default(now())
+
+  tenant    Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("subscriptions")
+}
+
+model ApiKey {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String    @db.Uuid
+  name        String
+  keyHash     String    @unique
+  prefix      String
+  permissions String[]
+  lastUsedAt  DateTime?
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+  createdById String    @db.Uuid
+
+  tenant    Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("api_keys")
+}
+
+// ─────────────────────────────────────────────────
+// ORGANIZATION STRUCTURE
+// ─────────────────────────────────────────────────
+
+model Department {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String   @db.Uuid
+  name        String
+  code        String
+  parentId    String?  @db.Uuid
+  headUserId  String?  @db.Uuid
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  parent      Department?  @relation("DeptHierarchy", fields: [parentId], references: [id])
+  children    Department[] @relation("DeptHierarchy")
+  users       User[]
+
+  @@unique([tenantId, code])
+  @@map("departments")
+}
+
+model Plant {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String   @db.Uuid
+  name        String
+  code        String
+  city        String?
+  state       String?
+  country     String   @default("IN")
+  gstin       String?
+  address     String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  users       User[]
+  rfqs        RFQ[]
+  purchaseOrders PurchaseOrder[]
+
+  @@unique([tenantId, code])
+  @@map("plants")
+}
+
+model CostCenter {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String   @db.Uuid
+  name       String
+  code       String
+  budget     Decimal? @db.Decimal(18, 2)
+  currency   String   @default("INR")
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, code])
+  @@map("cost_centers")
+}
+
+// ─────────────────────────────────────────────────
+// USER MANAGEMENT & RBAC
+// ─────────────────────────────────────────────────
+
+model User {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId         String    @db.Uuid
+  email            String
+  passwordHash     String?
+  firstName        String
+  lastName         String
+  phone            String?
+  avatar           String?
+  employeeId       String?
+  designation      String?
+  departmentId     String?   @db.Uuid
+  plantId          String?   @db.Uuid
+  role             UserRole  @default(BUYER)
+  permissions      String[]  @default([])
+  spendLimit       Decimal?  @db.Decimal(18, 2)
+  isActive         Boolean   @default(true)
+  isMfaEnabled     Boolean   @default(false)
+  mfaSecret        String?
+  lastLoginAt      DateTime?
+  passwordResetToken String?
+  passwordResetExpiry DateTime?
+  ssoProvider      String?
+  ssoId            String?
+  preferences      Json      @default("{}")
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  tenant           Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  department       Department? @relation(fields: [departmentId], references: [id])
+  plant            Plant?      @relation(fields: [plantId], references: [id])
+  sessions         UserSession[]
+  delegations      ApprovalDelegation[] @relation("Delegator")
+  delegationsReceived ApprovalDelegation[] @relation("Delegate")
+  approvalActions  ApprovalAction[]
+  notifications    Notification[]
+  auditLogs        AuditLog[]
+  createdRFIs      RFI[]
+  createdRFQs      RFQ[]
+  createdAuctions  Auction[]
+  createdContracts Contract[]
+  createdPRs       PurchaseRequest[]
+  savingsRecords   SavingsRecord[]
+
+  @@unique([tenantId, email])
+  @@map("users")
+}
+
+model UserSession {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String   @db.Uuid
+  token       String   @unique
+  ipAddress   String?
+  userAgent   String?
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+  revokedAt   DateTime?
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_sessions")
+}
+
+model ApprovalDelegation {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String    @db.Uuid
+  delegatorId  String    @db.Uuid
+  delegateId   String    @db.Uuid
+  moduleTypes  String[]
+  startDate    DateTime
+  endDate      DateTime
+  reason       String?
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+
+  delegator    User      @relation("Delegator", fields: [delegatorId], references: [id])
+  delegate     User      @relation("Delegate", fields: [delegateId], references: [id])
+
+  @@map("approval_delegations")
+}
+
+// ─────────────────────────────────────────────────
+// CATEGORY MANAGEMENT
+// ─────────────────────────────────────────────────
+
+model Category {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String    @db.Uuid
+  name        String
+  code        String
+  parentId    String?   @db.Uuid
+  description String?
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+
+  tenant      Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  parent      Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children    Category[] @relation("CategoryHierarchy")
+  rfis        RFI[]
+  rfqs        RFQ[]
+  suppliers   SupplierCategory[]
+
+  @@unique([tenantId, code])
+  @@map("categories")
+}
+
+// ─────────────────────────────────────────────────
+// SUPPLIER MANAGEMENT SYSTEM (SRM)
+// ─────────────────────────────────────────────────
+
+model Supplier {
+  id                  String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId            String           @db.Uuid
+  supplierCode        String?
+  companyName         String
+  tradeName           String?
+  supplierType        SupplierType     @default(DOMESTIC)
+  tier                SupplierTier     @default(TIER_2)
+  status              SupplierStatus   @default(PENDING_REGISTRATION)
+  segment             SupplierSegment  @default(STANDARD)
+  email               String
+  phone               String?
+  website             String?
+  address             Json             @default("{}")
+  city                String?
+  state               String?
+  country             String           @default("IN")
+  pincode             String?
+  gstin               String?
+  pan                 String?
+  msmeNumber          String?
+  msmeCategory        String?
+  cinNumber           String?
+  turnover            Decimal?         @db.Decimal(18, 2)
+  employeeCount       Int?
+  yearEstablished     Int?
+  isPreferred         Boolean          @default(false)
+  isBlacklisted       Boolean          @default(false)
+  blacklistReason     String?
+  blacklistedAt       DateTime?
+  isDuplicate         Boolean          @default(false)
+  duplicateOfId       String?          @db.Uuid
+  diversityTags       String[]         @default([])
+  riskScore           Decimal?         @db.Decimal(5, 2)
+  overallScore        Decimal?         @db.Decimal(5, 2)
+  onboardingCompletedAt DateTime?
+  renewalDueAt        DateTime?
+  bankDetails         Json             @default("{}")
+  bankVerified        Boolean          @default(false)
+  gstVerified         Boolean          @default(false)
+  panVerified         Boolean          @default(false)
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  tenant              Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  categories          SupplierCategory[]
+  contacts            SupplierContact[]
+  documents           SupplierDocument[]
+  scorecards          SupplierScorecard[]
+  users               SupplierUser[]
+  rfiResponses        RFIResponse[]
+  rfqParticipants     RFQParticipant[]
+  auctionParticipants AuctionParticipant[]
+  contracts           Contract[]
+  purchaseOrders      PurchaseOrder[]
+  performanceRecords  SupplierPerformance[]
+  onboardingWorkflow  SupplierOnboardingWorkflow?
+
+  @@unique([tenantId, email])
+  @@map("suppliers")
+}
+
+model SupplierUser {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  supplierId  String    @db.Uuid
+  email       String
+  passwordHash String?
+  firstName   String
+  lastName    String
+  phone       String?
+  designation String?
+  isAdmin     Boolean   @default(false)
+  isActive    Boolean   @default(true)
+  lastLoginAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  supplier    Supplier  @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  @@unique([supplierId, email])
+  @@map("supplier_users")
+}
+
+model SupplierCategory {
+  supplierId  String   @db.Uuid
+  categoryId  String   @db.Uuid
+  isPrimary   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  supplier    Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  category    Category @relation(fields: [categoryId], references: [id])
+
+  @@id([supplierId, categoryId])
+  @@map("supplier_categories")
+}
+
+model SupplierContact {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  supplierId String   @db.Uuid
+  name       String
+  designation String?
+  email      String?
+  phone      String?
+  isPrimary  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  supplier   Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  @@map("supplier_contacts")
+}
+
+model SupplierDocument {
+  id           String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  supplierId   String            @db.Uuid
+  docType      SupplierDocType
+  fileName     String
+  fileUrl      String
+  fileSize     Int?
+  mimeType     String?
+  expiresAt    DateTime?
+  isVerified   Boolean           @default(false)
+  verifiedById String?           @db.Uuid
+  verifiedAt   DateTime?
+  createdAt    DateTime          @default(now())
+
+  supplier     Supplier          @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  @@map("supplier_documents")
+}
+
+model SupplierOnboardingWorkflow {
+  id                String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  supplierId        String                @unique @db.Uuid
+  currentStep       OnboardingStep        @default(REGISTRATION)
+  status            WorkflowStatus        @default(PENDING)
+  steps             Json                  @default("[]")
+  completedAt       DateTime?
+  rejectedAt        DateTime?
+  rejectionReason   String?
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  supplier          Supplier              @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  approvals         ApprovalRequest[]
+
+  @@map("supplier_onboarding_workflows")
+}
+
+model SupplierScorecard {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  supplierId      String   @db.Uuid
+  period          String
+  qualityScore    Decimal? @db.Decimal(5, 2)
+  deliveryScore   Decimal? @db.Decimal(5, 2)
+  priceScore      Decimal? @db.Decimal(5, 2)
+  serviceScore    Decimal? @db.Decimal(5, 2)
+  complianceScore Decimal? @db.Decimal(5, 2)
+  overallScore    Decimal? @db.Decimal(5, 2)
+  notes           String?
+  evaluatedById   String?  @db.Uuid
+  createdAt       DateTime @default(now())
+
+  supplier        Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  @@map("supplier_scorecards")
+}
+
+model SupplierPerformance {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  supplierId   String   @db.Uuid
+  poId         String?  @db.Uuid
+  metricType   String
+  value        Decimal  @db.Decimal(10, 2)
+  target       Decimal? @db.Decimal(10, 2)
+  period       String
+  notes        String?
+  createdAt    DateTime @default(now())
+
+  supplier     Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  @@map("supplier_performance")
+}
+
+// ─────────────────────────────────────────────────
+// RFI MODULE
+// ─────────────────────────────────────────────────
+
+model RFI {
+  id              String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String      @db.Uuid
+  rfiNumber       String
+  title           String
+  description     String?
+  categoryId      String?     @db.Uuid
+  createdById     String      @db.Uuid
+  status          RFIStatus   @default(DRAFT)
+  publishedAt     DateTime?
+  responseDeadline DateTime?
+  closedAt        DateTime?
+  sections        Json        @default("[]")
+  scoringCriteria Json        @default("[]")
+  attachments     Json        @default("[]")
+  templateId      String?     @db.Uuid
+  isTemplate      Boolean     @default(false)
+  templateName    String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  tenant          Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  category        Category?   @relation(fields: [categoryId], references: [id])
+  createdBy       User        @relation(fields: [createdById], references: [id])
+  responses       RFIResponse[]
+  approvals       ApprovalRequest[]
+
+  @@unique([tenantId, rfiNumber])
+  @@map("rfis")
+}
+
+model RFIResponse {
+  id              String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  rfiId           String       @db.Uuid
+  supplierId      String       @db.Uuid
+  status          ResponseStatus @default(PENDING)
+  answers         Json         @default("[]")
+  totalScore      Decimal?     @db.Decimal(5, 2)
+  isShortlisted   Boolean      @default(false)
+  evaluatorNotes  String?
+  submittedAt     DateTime?
+  evaluatedAt     DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  rfi             RFI          @relation(fields: [rfiId], references: [id], onDelete: Cascade)
+  supplier        Supplier     @relation(fields: [supplierId], references: [id])
+
+  @@unique([rfiId, supplierId])
+  @@map("rfi_responses")
+}
+
+// ─────────────────────────────────────────────────
+// PURCHASE REQUEST
+// ─────────────────────────────────────────────────
+
+model PurchaseRequest {
+  id              String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String      @db.Uuid
+  prNumber        String
+  title           String
+  description     String?
+  requestorId     String      @db.Uuid
+  departmentId    String?     @db.Uuid
+  plantId         String?     @db.Uuid
+  categoryId      String?     @db.Uuid
+  status          PRStatus    @default(DRAFT)
+  priority        Priority    @default(MEDIUM)
+  requiredByDate  DateTime?
+  estimatedValue  Decimal?    @db.Decimal(18, 2)
+  currency        String      @default("INR")
+  justification   String?
+  lineItems       Json        @default("[]")
+  attachments     Json        @default("[]")
+  approvedAt      DateTime?
+  rejectedAt      DateTime?
+  rejectionReason String?
+  linkedRFQId     String?     @db.Uuid
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  tenant          Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  requestor       User        @relation(fields: [requestorId], references: [id])
+  rfq             RFQ?        @relation(fields: [linkedRFQId], references: [id])
+  approvals       ApprovalRequest[]
+
+  @@unique([tenantId, prNumber])
+  @@map("purchase_requests")
+}
+
+// ─────────────────────────────────────────────────
+// RFQ MODULE
+// ─────────────────────────────────────────────────
+
+model RFQ {
+  id                  String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId            String      @db.Uuid
+  rfqNumber           String
+  title               String
+  description         String?
+  categoryId          String?     @db.Uuid
+  plantId             String?     @db.Uuid
+  createdById         String      @db.Uuid
+  status              RFQStatus   @default(DRAFT)
+  rfqType             RFQType     @default(SINGLE_ROUND)
+  bidSystemType       BidSystemType @default(COMBINED)
+  currentRound        Int         @default(1)
+  publishedAt         DateTime?
+  techBidDeadline     DateTime?
+  commercialBidDeadline DateTime?
+  responseDeadline    DateTime?
+  openingDate         DateTime?
+  closedAt            DateTime?
+  awardedAt           DateTime?
+  currency            String      @default("INR")
+  incoterms           String?
+  paymentTerms        String?
+  deliveryTerms       String?
+  warrantyTerms       String?
+  lineItems           Json        @default("[]")
+  termsAndConditions  String?
+  attachments         Json        @default("[]")
+  comparisonSheet     Json?
+  tcoAnalysis         Json?
+  estimatedValue      Decimal?    @db.Decimal(18, 2)
+  awardedValue        Decimal?    @db.Decimal(18, 2)
+  savingsAchieved     Decimal?    @db.Decimal(18, 2)
+  linkedPRId          String?     @db.Uuid
+  linkedRFIId         String?     @db.Uuid
+  isConfidential      Boolean     @default(false)
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  tenant              Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  category            Category?   @relation(fields: [categoryId], references: [id])
+  plant               Plant?      @relation(fields: [plantId], references: [id])
+  createdBy           User        @relation(fields: [createdById], references: [id])
+  participants        RFQParticipant[]
+  quotes              Quote[]
+  rounds              RFQRound[]
+  approvals           ApprovalRequest[]
+  purchaseRequests    PurchaseRequest[]
+  awardedPOs          PurchaseOrder[]
+
+  @@unique([tenantId, rfqNumber])
+  @@map("rfqs")
+}
+
+model RFQRound {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  rfqId        String    @db.Uuid
+  roundNumber  Int
+  title        String?
+  deadline     DateTime
+  status       RoundStatus @default(PENDING)
+  notes        String?
+  startedAt    DateTime?
+  closedAt     DateTime?
+  createdAt    DateTime  @default(now())
+
+  rfq          RFQ       @relation(fields: [rfqId], references: [id], onDelete: Cascade)
+  quotes       Quote[]
+
+  @@unique([rfqId, roundNumber])
+  @@map("rfq_rounds")
+}
+
+model RFQParticipant {
+  id          String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  rfqId       String            @db.Uuid
+  supplierId  String            @db.Uuid
+  status      ParticipantStatus @default(INVITED)
+  invitedAt   DateTime          @default(now())
+  respondedAt DateTime?
+  declinedAt  DateTime?
+  declineReason String?
+  isShortlisted Boolean         @default(false)
+
+  rfq         RFQ               @relation(fields: [rfqId], references: [id], onDelete: Cascade)
+  supplier    Supplier          @relation(fields: [supplierId], references: [id])
+
+  @@unique([rfqId, supplierId])
+  @@map("rfq_participants")
+}
+
+model Quote {
+  id              String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  rfqId           String      @db.Uuid
+  rfqRoundId      String?     @db.Uuid
+  supplierId      String      @db.Uuid
+  quoteNumber     String?
+  bidType         BidType     @default(COMMERCIAL)
+  status          QuoteStatus @default(DRAFT)
+  lineItems       Json        @default("[]")
+  totalValue      Decimal?    @db.Decimal(18, 2)
+  currency        String      @default("INR")
+  taxAmount       Decimal?    @db.Decimal(18, 2)
+  freightAmount   Decimal?    @db.Decimal(18, 2)
+  landedCost      Decimal?    @db.Decimal(18, 2)
+  tcoValue        Decimal?    @db.Decimal(18, 2)
+  validityDays    Int?
+  deliveryDays    Int?
+  paymentTerms    String?
+  notes           String?
+  attachments     Json        @default("[]")
+  revisionNumber  Int         @default(1)
+  isLocked        Boolean     @default(false)
+  lockedAt        DateTime?
+  submittedAt     DateTime?
+  rank            Int?
+  isTechApproved  Boolean?
+  techNotes       String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  rfq             RFQ         @relation(fields: [rfqId], references: [id], onDelete: Cascade)
+  round           RFQRound?   @relation(fields: [rfqRoundId], references: [id])
+  supplier        Supplier    @relation(fields: [rfqId, supplierId], references: [rfqId, supplierId], map: "fk_quote_supplier")
+  revisions       QuoteRevision[]
+  clarifications  Clarification[]
+
+  @@map("quotes")
+}
+
+model QuoteRevision {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  quoteId     String   @db.Uuid
+  revision    Int
+  snapshot    Json
+  changedById String?  @db.Uuid
+  reason      String?
+  createdAt   DateTime @default(now())
+
+  quote       Quote    @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+
+  @@map("quote_revisions")
+}
+
+model Clarification {
+  id          String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  rfqId       String?             @db.Uuid
+  quoteId     String?             @db.Uuid
+  fromType    ClarificationSender
+  fromId      String              @db.Uuid
+  message     String
+  attachments Json                @default("[]")
+  isResolved  Boolean             @default(false)
+  resolvedAt  DateTime?
+  createdAt   DateTime            @default(now())
+
+  quote       Quote?              @relation(fields: [quoteId], references: [id])
+
+  @@map("clarifications")
+}
+
+// ─────────────────────────────────────────────────
+// E-AUCTION ENGINE
+// ─────────────────────────────────────────────────
+
+model Auction {
+  id                  String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId            String          @db.Uuid
+  auctionNumber       String
+  title               String
+  description         String?
+  auctionType         AuctionType
+  status              AuctionStatus   @default(DRAFT)
+  categoryId          String?         @db.Uuid
+  createdById         String          @db.Uuid
+  scheduledStart      DateTime?
+  scheduledEnd        DateTime?
+  actualStart         DateTime?
+  actualEnd           DateTime?
+  currency            String          @default("INR")
+  reservePrice        Decimal?        @db.Decimal(18, 2)
+  startingPrice       Decimal?        @db.Decimal(18, 2)
+  decrementAmount     Decimal?        @db.Decimal(18, 2)
+  decrementPercent    Decimal?        @db.Decimal(5, 2)
+  minimumDecrement    Decimal?        @db.Decimal(18, 2)
+  extensionMinutes    Int             @default(5)
+  extensionThreshold  Int             @default(5)
+  maxExtensions       Int             @default(3)
+  extensionCount      Int             @default(0)
+  isAntiSnipingEnabled Boolean        @default(true)
+  bidVisibility       BidVisibility   @default(RANK_ONLY)
+  showLeadingBid      Boolean         @default(false)
+  showParticipantCount Boolean        @default(true)
+  proxyBiddingEnabled Boolean         @default(false)
+  lots                Json            @default("[]")
+  lineItems           Json            @default("[]")
+  attachments         Json            @default("[]")
+  linkedRFQId         String?         @db.Uuid
+  winnerSupplierId    String?         @db.Uuid
+  winningBidId        String?         @db.Uuid
+  winningAmount       Decimal?        @db.Decimal(18, 2)
+  savingsAmount       Decimal?        @db.Decimal(18, 2)
+  savingsPercent      Decimal?        @db.Decimal(5, 2)
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  tenant              Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdBy           User            @relation(fields: [createdById], references: [id])
+  participants        AuctionParticipant[]
+  bids                AuctionBid[]
+  auditLog            AuctionAuditLog[]
+  approvals           ApprovalRequest[]
+
+  @@unique([tenantId, auctionNumber])
+  @@map("auctions")
+}
+
+model AuctionParticipant {
+  id          String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  auctionId   String                   @db.Uuid
+  supplierId  String                   @db.Uuid
+  status      AuctionParticipantStatus @default(INVITED)
+  hasAccepted Boolean                  @default(false)
+  proxyBidLimit Decimal?               @db.Decimal(18, 2)
+  currentRank Int?
+  isWinner    Boolean                  @default(false)
+  invitedAt   DateTime                 @default(now())
+  joinedAt    DateTime?
+  lastBidAt   DateTime?
+
+  auction     Auction                  @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  supplier    Supplier                 @relation(fields: [supplierId], references: [id])
+  bids        AuctionBid[]
+
+  @@unique([auctionId, supplierId])
+  @@map("auction_participants")
+}
+
+model AuctionBid {
+  id              String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  auctionId       String              @db.Uuid
+  participantId   String              @db.Uuid
+  supplierId      String              @db.Uuid
+  bidAmount       Decimal             @db.Decimal(18, 2)
+  currency        String              @default("INR")
+  bidType         AuctionBidType      @default(MANUAL)
+  rank            Int?
+  isLeading       Boolean             @default(false)
+  isValid         Boolean             @default(true)
+  invalidReason   String?
+  ipAddress       String?
+  userAgent       String?
+  submittedAt     DateTime            @default(now())
+
+  auction         Auction             @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  participant     AuctionParticipant  @relation(fields: [participantId], references: [id])
+  supplier        Supplier            @relation(fields: [auctionId, supplierId], references: [auctionId, supplierId], map: "fk_bid_supplier")
+
+  @@map("auction_bids")
+}
+
+model AuctionAuditLog {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  auctionId  String   @db.Uuid
+  action     String
+  actorId    String?  @db.Uuid
+  actorType  String?
+  details    Json     @default("{}")
+  createdAt  DateTime @default(now())
+
+  auction    Auction  @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+
+  @@map("auction_audit_logs")
+}
+
+// ─────────────────────────────────────────────────
+// APPROVAL WORKFLOW ENGINE
+// ─────────────────────────────────────────────────
+
+model ApprovalMatrix {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String    @db.Uuid
+  name            String
+  moduleType      ModuleType
+  isActive        Boolean   @default(true)
+  rules           Json      @default("[]")
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  tenant          Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("approval_matrices")
+}
+
+model ApprovalRequest {
+  id                  String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId            String          @db.Uuid
+  moduleType          ModuleType
+  referenceId         String          @db.Uuid
+  referenceNumber     String
+  title               String
+  requestedById       String          @db.Uuid
+  currentStep         Int             @default(1)
+  totalSteps          Int
+  status              ApprovalStatus  @default(PENDING)
+  priority            Priority        @default(MEDIUM)
+  dueDate             DateTime?
+  completedAt         DateTime?
+  rejectedAt          DateTime?
+  rejectionReason     String?
+  escalatedAt         DateTime?
+  isEmergency         Boolean         @default(false)
+  metadata            Json            @default("{}")
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  rfq                 RFQ?            @relation(fields: [referenceId], references: [id], map: "fk_approval_rfq")
+  rfi                 RFI?            @relation(fields: [referenceId], references: [id], map: "fk_approval_rfi")
+  auction             Auction?        @relation(fields: [referenceId], references: [id], map: "fk_approval_auction")
+  pr                  PurchaseRequest? @relation(fields: [referenceId], references: [id], map: "fk_approval_pr")
+  onboarding          SupplierOnboardingWorkflow? @relation(fields: [referenceId], references: [id], map: "fk_approval_onboarding")
+  contract            Contract?       @relation(fields: [referenceId], references: [id], map: "fk_approval_contract")
+  steps               ApprovalStep[]
+  actions             ApprovalAction[]
+
+  @@map("approval_requests")
+}
+
+model ApprovalStep {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  approvalId      String        @db.Uuid
+  stepNumber      Int
+  title           String
+  approverId      String?       @db.Uuid
+  approverRole    UserRole?
+  approvalType    ApprovalType  @default(SEQUENTIAL)
+  status          StepStatus    @default(PENDING)
+  dueDate         DateTime?
+  completedAt     DateTime?
+  slaHours        Int?
+  isEscalated     Boolean       @default(false)
+  escalatedTo     String?       @db.Uuid
+  createdAt       DateTime      @default(now())
+
+  approval        ApprovalRequest @relation(fields: [approvalId], references: [id], onDelete: Cascade)
+  actions         ApprovalAction[]
+
+  @@map("approval_steps")
+}
+
+model ApprovalAction {
+  id          String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  stepId      String         @db.Uuid
+  approvalId  String         @db.Uuid
+  userId      String         @db.Uuid
+  action      ApprovalDecision
+  comment     String?
+  attachments Json           @default("[]")
+  ipAddress   String?
+  createdAt   DateTime       @default(now())
+
+  step        ApprovalStep   @relation(fields: [stepId], references: [id], onDelete: Cascade)
+  approval    ApprovalRequest @relation(fields: [approvalId], references: [id])
+  user        User           @relation(fields: [userId], references: [id])
+
+  @@map("approval_actions")
+}
+
+// ─────────────────────────────────────────────────
+// CONTRACT MANAGEMENT
+// ─────────────────────────────────────────────────
+
+model Contract {
+  id              String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String          @db.Uuid
+  contractNumber  String
+  title           String
+  contractType    ContractType    @default(SUPPLY)
+  status          ContractStatus  @default(DRAFT)
+  supplierId      String          @db.Uuid
+  createdById     String          @db.Uuid
+  value           Decimal?        @db.Decimal(18, 2)
+  currency        String          @default("INR")
+  startDate       DateTime?
+  endDate         DateTime?
+  renewalDate     DateTime?
+  noticePeriodDays Int?
+  autoRenewal     Boolean         @default(false)
+  fileUrl         String?
+  version         Int             @default(1)
+  clauses         Json            @default("[]")
+  keyTerms        Json            @default("{}")
+  milestones      Json            @default("[]")
+  linkedRFQId     String?         @db.Uuid
+  signedByBuyer   Boolean         @default(false)
+  signedBySupplier Boolean        @default(false)
+  buyerSignedAt   DateTime?
+  supplierSignedAt DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  tenant          Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  supplier        Supplier        @relation(fields: [supplierId], references: [id])
+  createdBy       User            @relation(fields: [createdById], references: [id])
+  amendments      ContractAmendment[]
+  approvals       ApprovalRequest[]
+  purchaseOrders  PurchaseOrder[]
+
+  @@unique([tenantId, contractNumber])
+  @@map("contracts")
+}
+
+model ContractAmendment {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  contractId    String   @db.Uuid
+  amendmentNo   Int
+  description   String
+  changesJson   Json     @default("{}")
+  fileUrl       String?
+  createdById   String   @db.Uuid
+  approvedAt    DateTime?
+  createdAt     DateTime @default(now())
+
+  contract      Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+
+  @@map("contract_amendments")
+}
+
+// ─────────────────────────────────────────────────
+// PURCHASE ORDER
+// ─────────────────────────────────────────────────
+
+model PurchaseOrder {
+  id              String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String      @db.Uuid
+  poNumber        String
+  title           String?
+  supplierId      String      @db.Uuid
+  plantId         String?     @db.Uuid
+  contractId      String?     @db.Uuid
+  rfqId           String?     @db.Uuid
+  createdById     String?     @db.Uuid
+  status          POStatus    @default(DRAFT)
+  poDate          DateTime    @default(now())
+  deliveryDate    DateTime?
+  currency        String      @default("INR")
+  lineItems       Json        @default("[]")
+  subTotal        Decimal?    @db.Decimal(18, 2)
+  taxAmount       Decimal?    @db.Decimal(18, 2)
+  totalAmount     Decimal?    @db.Decimal(18, 2)
+  paymentTerms    String?
+  deliveryTerms   String?
+  billingAddress  Json        @default("{}")
+  shippingAddress Json        @default("{}")
+  notes           String?
+  termsAndConditions String?
+  issuedAt        DateTime?
+  acknowledgedAt  DateTime?
+  closedAt        DateTime?
+  cancelledAt     DateTime?
+  cancelReason    String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  tenant          Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  supplier        Supplier    @relation(fields: [supplierId], references: [id])
+  plant           Plant?      @relation(fields: [plantId], references: [id])
+  contract        Contract?   @relation(fields: [contractId], references: [id])
+  rfq             RFQ?        @relation(fields: [rfqId], references: [id])
+  receipts        GoodsReceipt[]
+
+  @@unique([tenantId, poNumber])
+  @@map("purchase_orders")
+}
+
+model GoodsReceipt {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  poId         String    @db.Uuid
+  grnNumber    String
+  receivedById String    @db.Uuid
+  receiptDate  DateTime  @default(now())
+  lineItems    Json      @default("[]")
+  status       GRNStatus @default(PENDING)
+  qualityNotes String?
+  createdAt    DateTime  @default(now())
+
+  purchaseOrder PurchaseOrder @relation(fields: [poId], references: [id], onDelete: Cascade)
+
+  @@map("goods_receipts")
+}
+
+// ─────────────────────────────────────────────────
+// SAVINGS TRACKER
+// ─────────────────────────────────────────────────
+
+model SavingsRecord {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String        @db.Uuid
+  referenceId     String        @db.Uuid
+  referenceType   ModuleType
+  createdById     String        @db.Uuid
+  categoryId      String?       @db.Uuid
+  baselineValue   Decimal       @db.Decimal(18, 2)
+  negotiatedValue Decimal       @db.Decimal(18, 2)
+  savingsAmount   Decimal       @db.Decimal(18, 2)
+  savingsPercent  Decimal       @db.Decimal(5, 2)
+  savingsType     SavingsType
+  currency        String        @default("INR")
+  period          String
+  isValidated     Boolean       @default(false)
+  validatedById   String?       @db.Uuid
+  validatedAt     DateTime?
+  notes           String?
+  createdAt       DateTime      @default(now())
+
+  tenant          Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdBy       User          @relation(fields: [createdById], references: [id])
+
+  @@map("savings_records")
+}
+
+// ─────────────────────────────────────────────────
+// NOTIFICATIONS
+// ─────────────────────────────────────────────────
+
+model Notification {
+  id          String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String              @db.Uuid
+  userId      String?             @db.Uuid
+  type        NotificationType
+  channel     NotificationChannel
+  title       String
+  body        String
+  data        Json                @default("{}")
+  isRead      Boolean             @default(false)
+  readAt      DateTime?
+  isSent      Boolean             @default(false)
+  sentAt      DateTime?
+  failedAt    DateTime?
+  retryCount  Int                 @default(0)
+  createdAt   DateTime            @default(now())
+
+  tenant      Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user        User?               @relation(fields: [userId], references: [id])
+
+  @@map("notifications")
+}
+
+// ─────────────────────────────────────────────────
+// AUDIT TRAIL
+// ─────────────────────────────────────────────────
+
+model AuditLog {
+  id          String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String     @db.Uuid
+  userId      String?    @db.Uuid
+  actorType   String     @default("USER")
+  action      String
+  module      String
+  resourceId  String?
+  resourceType String?
+  oldValues   Json?
+  newValues   Json?
+  ipAddress   String?
+  userAgent   String?
+  requestId   String?
+  createdAt   DateTime   @default(now())
+
+  tenant      Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user        User?      @relation(fields: [userId], references: [id])
+
+  @@index([tenantId, module, createdAt])
+  @@index([tenantId, resourceId, resourceType])
+  @@map("audit_logs")
+}
+
+// ─────────────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────────────
+
+enum TenantPlan {
+  STARTER
+  PROFESSIONAL
+  ENTERPRISE
+  ENTERPRISE_PLUS
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  TRIAL
+  CHURNED
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  CANCELLED
+  PAST_DUE
+  TRIALING
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  CLIENT_ADMIN
+  PROCUREMENT_HEAD
+  CATEGORY_MANAGER
+  BUYER
+  APPROVER
+  FINANCE_TEAM
+  PLANT_USER
+  REQUESTOR
+  AUDITOR
+  LEGAL_TEAM
+  MANAGEMENT
+}
+
+enum SupplierType {
+  DOMESTIC
+  INTERNATIONAL
+  MSME
+  STARTUP
+  OEM
+  DISTRIBUTOR
+  SERVICE_PROVIDER
+}
+
+enum SupplierTier {
+  STRATEGIC
+  PREFERRED
+  TIER_1
+  TIER_2
+  TIER_3
+  OCCASIONAL
+}
+
+enum SupplierStatus {
+  PENDING_REGISTRATION
+  UNDER_REVIEW
+  ACTIVE
+  ON_HOLD
+  SUSPENDED
+  BLACKLISTED
+  EXPIRED
+}
+
+enum SupplierSegment {
+  STRATEGIC
+  PREFERRED
+  APPROVED
+  STANDARD
+  CONDITIONAL
+}
+
+enum SupplierDocType {
+  GST_CERTIFICATE
+  PAN_CARD
+  MSME_CERTIFICATE
+  INCORPORATION_CERTIFICATE
+  BANK_DETAILS
+  NDA
+  QUALITY_CERTIFICATE
+  ISO_CERTIFICATE
+  FINANCIAL_STATEMENT
+  INSURANCE
+  OTHER
+}
+
+enum OnboardingStep {
+  REGISTRATION
+  DOCUMENT_UPLOAD
+  VERIFICATION
+  APPROVAL
+  COMPLETED
+}
+
+enum RFIStatus {
+  DRAFT
+  PUBLISHED
+  ACTIVE
+  CLOSED
+  CANCELLED
+  EVALUATED
+}
+
+enum RFQStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  PUBLISHED
+  ACTIVE
+  UNDER_EVALUATION
+  AWARDED
+  CLOSED
+  CANCELLED
+}
+
+enum RFQType {
+  SINGLE_ROUND
+  MULTI_ROUND
+  LIMITED
+  OPEN
+}
+
+enum BidSystemType {
+  COMBINED
+  TWO_BID
+  TECHNICAL_ONLY
+}
+
+enum BidType {
+  TECHNICAL
+  COMMERCIAL
+  COMBINED
+}
+
+enum QuoteStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_EVALUATION
+  SHORTLISTED
+  REJECTED
+  AWARDED
+  EXPIRED
+}
+
+enum ResponseStatus {
+  PENDING
+  IN_PROGRESS
+  SUBMITTED
+  EVALUATED
+}
+
+enum RoundStatus {
+  PENDING
+  ACTIVE
+  CLOSED
+}
+
+enum ParticipantStatus {
+  INVITED
+  ACCEPTED
+  DECLINED
+  SUBMITTED
+  DISQUALIFIED
+}
+
+enum AuctionType {
+  REVERSE
+  FORWARD
+  ENGLISH
+  DUTCH
+  JAPANESE
+  RANK_ONLY
+  SEALED_BID
+}
+
+enum AuctionStatus {
+  DRAFT
+  SCHEDULED
+  LIVE
+  PAUSED
+  EXTENDED
+  CLOSED
+  AWARDED
+  CANCELLED
+}
+
+enum BidVisibility {
+  FULL
+  RANK_ONLY
+  BLIND
+}
+
+enum AuctionParticipantStatus {
+  INVITED
+  ACCEPTED
+  DECLINED
+  ACTIVE
+  DISQUALIFIED
+}
+
+enum AuctionBidType {
+  MANUAL
+  PROXY
+  AUTO
+}
+
+enum ModuleType {
+  PR
+  RFI
+  RFQ
+  AUCTION
+  CONTRACT
+  SUPPLIER_ONBOARDING
+  PO
+}
+
+enum ApprovalStatus {
+  PENDING
+  IN_PROGRESS
+  APPROVED
+  REJECTED
+  CANCELLED
+  ESCALATED
+}
+
+enum ApprovalType {
+  SEQUENTIAL
+  PARALLEL
+  ANY_ONE
+}
+
+enum StepStatus {
+  PENDING
+  IN_PROGRESS
+  APPROVED
+  REJECTED
+  SKIPPED
+  ESCALATED
+}
+
+enum ApprovalDecision {
+  APPROVED
+  REJECTED
+  RETURNED
+  ESCALATED
+}
+
+enum ContractType {
+  SUPPLY
+  SERVICE
+  FRAMEWORK
+  RATE_CONTRACT
+  AMC
+  NDA
+  LEASE
+}
+
+enum ContractStatus {
+  DRAFT
+  UNDER_REVIEW
+  PENDING_SIGNATURE
+  ACTIVE
+  EXPIRED
+  TERMINATED
+  RENEWED
+}
+
+enum POStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  ISSUED
+  ACKNOWLEDGED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CLOSED
+  CANCELLED
+}
+
+enum GRNStatus {
+  PENDING
+  PARTIAL
+  COMPLETE
+  REJECTED
+}
+
+enum PRStatus {
+  DRAFT
+  SUBMITTED
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  CONVERTED
+  CANCELLED
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum SavingsType {
+  HARD_SAVINGS
+  SOFT_SAVINGS
+  COST_AVOIDANCE
+  PROCESS_SAVINGS
+}
+
+enum NotificationType {
+  APPROVAL_REQUIRED
+  APPROVAL_COMPLETED
+  APPROVAL_REJECTED
+  BID_INVITED
+  BID_REMINDER
+  AUCTION_STARTED
+  AUCTION_ENDED
+  AUCTION_OUTBID
+  CONTRACT_EXPIRING
+  SUPPLIER_RENEWAL
+  DOCUMENT_EXPIRING
+  PO_ISSUED
+  GENERAL
+}
+
+enum NotificationChannel {
+  EMAIL
+  SMS
+  WHATSAPP
+  IN_APP
+  PUSH
+}
+
+enum WorkflowStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  REJECTED
+  ON_HOLD
+}
+
+enum ClarificationSender {
+  BUYER
+  SUPPLIER
+}

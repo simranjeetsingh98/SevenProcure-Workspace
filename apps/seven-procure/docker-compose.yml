@@ -1,0 +1,21 @@
+version: '3.9'
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: seven-procure-postgres
+    restart: unless-stopped
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-seven_procure}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-seven_procure_dev_pw}
+      POSTGRES_DB: ${POSTGRES_DB:-seven_procure}
+    volumes:
+      - seven_procure_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-seven_procure}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+volumes:
+  seven_procure_postgres_data:

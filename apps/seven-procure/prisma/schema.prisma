@@ -1,0 +1,266 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  manager
+  team_member
+  admin
+}
+
+enum AuctionType {
+  Reverse
+  Forward
+}
+
+enum ProjectStatus {
+  Live
+  Assigned
+  PendingReview @map("Pending Review")
+  Completed
+  Overdue
+}
+
+enum Priority {
+  High
+  Medium
+  Low
+}
+
+enum ExpenditureType {
+  Capex
+  Opex
+  Indirect
+}
+
+enum ContactKind {
+  vendor
+  buyer
+}
+
+model User {
+  id                   String    @id @default(cuid())
+  email                String    @unique
+  passwordHash         String?
+  inviteToken          String?   @unique
+  inviteTokenExpiresAt DateTime?
+  name                 String
+  role                 Role
+  initials             String
+  color                String
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  projectsAssigned Project[]      @relation("ProjectAssignee")
+  projectsOwned    Project[]      @relation("ProjectOwner")
+  comments         Comment[]
+  attachments      Attachment[]
+  auditLogs        AuditLog[]
+  notifications    Notification[]
+
+  @@index([role])
+}
+
+model Client {
+  id        String    @id @default(cuid())
+  name      String    @unique
+  createdAt DateTime  @default(now())
+  projects  Project[]
+}
+
+model Contact {
+  id             String          @id @default(cuid())
+  kind           ContactKind
+  name           String
+  category       String
+  contact        String
+  phone          String?
+  email          String
+  city           String
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  commercialRows CommercialRow[]
+
+  @@unique([kind, name])
+  @@index([kind])
+  @@index([category])
+}
+
+model Project {
+  id               String          @id @default(cuid())
+  pid              String          @unique
+  name             String
+  clientId         String
+  category         String
+  businessUnit     String
+  auctionType      AuctionType
+  strategy         String
+  status           ProjectStatus   @default(Assigned)
+  priority         Priority
+  assigneeId       String
+  ownerId          String?
+  start            DateTime        @db.Date
+  auctionDate      DateTime        @db.Date
+  completion       DateTime?       @db.Date
+  progress         Int             @default(0)
+  expenditureType  ExpenditureType
+  addressableSpend Decimal?        @db.Decimal(14, 2)
+  benchmarkPrice   Decimal?        @db.Decimal(14, 2)
+  savings          Decimal?        @db.Decimal(14, 2)
+  savingsPct       Decimal?        @db.Decimal(5, 2)
+  revenue          Decimal?        @db.Decimal(14, 2)
+  participants     Int             @default(0)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  client         Client          @relation(fields: [clientId], references: [id])
+  assignee       User            @relation("ProjectAssignee", fields: [assigneeId], references: [id])
+  owner          User?           @relation("ProjectOwner", fields: [ownerId], references: [id])
+  comments       Comment[]
+  materials      MaterialRow[]
+  commercialRows CommercialRow[]
+  attachments    Attachment[]
+
+  @@index([status])
+  @@index([clientId])
+  @@index([assigneeId])
+  @@index([category])
+  @@index([auctionType])
+}
+
+model CommercialRow {
+  id              String   @id @default(cuid())
+  projectId       String
+  contactId       String?
+  participantName String
+  pre             Decimal? @db.Decimal(14, 2)
+  post            Decimal? @db.Decimal(14, 2)
+  price           Decimal? @db.Decimal(14, 2)
+  remarks         String   @default("")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  project Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  contact Contact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
+
+  @@index([projectId])
+}
+
+model MaterialRow {
+  id        String    @id @default(cuid())
+  projectId String
+  code      String
+  desc      String
+  uom       String
+  qty       Decimal   @db.Decimal(12, 2)
+  plant     String
+  group     String
+  drawing   String
+  reqDate   DateTime? @db.Date
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+}
+
+model Comment {
+  id        String   @id @default(cuid())
+  projectId String
+  authorId  String
+  text      String
+  createdAt DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  author  User    @relation(fields: [authorId], references: [id])
+
+  @@index([projectId])
+}
+
+model Attachment {
+  id         String   @id @default(cuid())
+  projectId  String
+  uploaderId String?
+  name       String
+  sizeBytes  Int
+  mimeType   String?
+  storageKey String
+  icon       String
+  color      String
+  createdAt  DateTime @default(now())
+
+  project  Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  uploader User?   @relation(fields: [uploaderId], references: [id])
+
+  @@index([projectId])
+}
+
+model AuctionStrategy {
+  id         String      @id @default(cuid())
+  name       String      @unique
+  format     String
+  direction  AuctionType
+  extension  String
+  usageLabel String      @default("0% of events")
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+}
+
+model NotificationRule {
+  id    String  @id @default(cuid())
+  event String  @unique
+  email Boolean @default(true)
+  inapp Boolean @default(true)
+}
+
+model EmailRule {
+  id      String  @id @default(cuid())
+  key     String  @unique
+  label   String
+  checked Boolean @default(true)
+}
+
+model SettingsList {
+  id        String @id @default(cuid())
+  key       String
+  value     String
+  sortOrder Int    @default(0)
+
+  @@unique([key, value])
+  @@index([key])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  userLabel String
+  action    String
+  entity    String
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([createdAt])
+  @@index([userId])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  icon      String
+  tint      String
+  text      String
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read])
+  @@index([createdAt])
+}
